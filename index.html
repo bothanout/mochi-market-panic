@@ -18,7 +18,7 @@
   --sat:max(0px, env(safe-area-inset-top));
 }
 *{box-sizing:border-box; -webkit-tap-highlight-color:transparent;}
-html,body{margin:0;padding:0;height:100%;overscroll-behavior:none;}
+html,body{margin:0;padding:0;height:100%;overscroll-behavior:none;-webkit-text-size-adjust:100%;text-size-adjust:100%;}
 body{
   font-family:ui-rounded,"SF Pro Rounded","Arial Rounded MT Bold","Hiragino Maru Gothic ProN",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
   background:
@@ -39,25 +39,50 @@ body{
 }
 /* ---------- bands: header / stage / footer / banner, never overlapping ---------- */
 #hud{
-  flex:0 0 auto; padding:calc(8px + var(--sat)) 12px 6px;
-  display:flex; align-items:center; gap:8px; z-index:5;
+  flex:0 0 auto; z-index:5;
+  /* the chips live inside the safe area on every side, never under a notch */
+  padding:calc(8px + var(--sat)) max(12px, env(safe-area-inset-right,0px)) 6px max(12px, env(safe-area-inset-left,0px));
+  display:flex; align-items:center; gap:8px; flex-wrap:nowrap; overflow:hidden;
   background:linear-gradient(180deg,#fff3dc,#ffe6c4);
   border-bottom:2px solid var(--line);
 }
 .chip{
-  display:flex; align-items:center; gap:6px; height:40px; padding:0 14px;
+  display:flex; align-items:center; gap:6px; height:40px; padding:0 14px; flex:0 0 auto;
   background:var(--paper); border:2px solid var(--line); border-radius:999px;
   font-weight:900; font-size:16px; letter-spacing:-.01em; color:var(--ink);
   box-shadow:0 2px 0 var(--line); white-space:nowrap;
 }
 .chip small{font-size:10px; font-weight:900; letter-spacing:.08em; color:var(--ink2); text-transform:uppercase;}
-.chip .num{font-variant-numeric:tabular-nums; min-width:1ch;}
+.chip .num{font-variant-numeric:tabular-nums; min-width:1ch; overflow:hidden; text-overflow:ellipsis;}
 #scoreChip{color:var(--accent-d);}
-#scoreChip.pop{animation:chipPop .35s cubic-bezier(.2,1.6,.4,1);}
-@keyframes chipPop{0%{transform:scale(1)}40%{transform:scale(1.14)}100%{transform:scale(1)}}
+#scoreChip svg{flex:0 0 auto;}
+/* NOT ".pop": that is the floating stage popup below (absolute, 30px,
+   translate(-50%,-50%)). Sharing the name ripped this chip out of the HUD
+   flow on the first score and left it crammed, clipped, in the corner. */
+#scoreChip.chip-bump{animation:chipPop .35s cubic-bezier(.2,1.6,.4,1);}
+@keyframes chipPop{0%{transform:scale(1)}40%{transform:scale(1.07)}100%{transform:scale(1)}}
 #timerChip{display:none; color:var(--teal-d);}
 #timerChip.low{color:#fff; background:var(--accent); border-color:var(--accent-d); animation:chipPop .5s infinite;}
-.spacer{flex:1;}
+.spacer{flex:1 1 0; min-width:0;}
+/* fitHUD() steps the HUD down only as far as the actual numbers need, so a
+   6-digit score beside the clock shrinks the chips instead of clipping a
+   digit or shoving a button off the edge. Buttons keep their 44px hit area
+   at every step; "wrapped" is the last resort for absurd scores. */
+#hud.compact{gap:6px;}
+#hud.compact .chip{padding:0 10px; font-size:15px; gap:5px;}
+#hud.compact .chip small{font-size:9px; letter-spacing:.06em;}
+#hud.compact #scoreChip svg{width:16px; height:16px;}
+#hud.tiny{gap:4px; padding-left:max(8px, env(safe-area-inset-left,0px)); padding-right:max(8px, env(safe-area-inset-right,0px));}
+#hud.tiny .chip{padding:0 8px; font-size:13.5px; gap:4px;}
+#hud.tiny .chip small{font-size:8.5px; letter-spacing:.03em;}
+#hud.tiny #scoreChip svg{width:14px; height:14px;}
+#hud.micro{gap:3px;}
+#hud.micro .chip{padding:0 7px; font-size:12.5px;}
+#hud.micro .chip small{font-size:8px;}
+#hud.micro #scoreChip svg{display:none;}
+#hud.wrapped{flex-wrap:wrap; row-gap:6px;}
+#hud.wrapped .spacer{display:none;}
+#hud.wrapped #soundBtn{margin-left:auto;}
 .iconbtn{
   width:44px;height:44px;flex:0 0 44px;border-radius:16px;cursor:pointer;
   display:flex;align-items:center;justify-content:center;
@@ -6489,10 +6514,38 @@ function updateHUD(){
   $("barFill").style.width=(G.basketsTotal?G.basketsDone/G.basketsTotal*100:0)+"%";
   $("hintBadge").textContent=G.hints>0?G.hints:"+3";
   $("hintBtn").classList.toggle("nudge",G.hints===0&&G.tray.length>=3);
+  $("timerChip").style.display=G.timerOn?"flex":"none";   // before fitHUD measures
   if(G.timerOn){ $("hudTimer").textContent=fmtTime(G.timer);
     $("timerChip").classList.toggle("low",G.timer<=20); }
+  fitHUD();
 }
-function scorePop(){ const c=$("scoreChip"); c.classList.remove("pop"); void c.offsetWidth; c.classList.add("pop"); }
+/* Measure the real chips and step the HUD down (compact → tiny → micro →
+   wrapped) until everything sits inside its padding. Keyed on what is on
+   screen, so the per-frame timer tick only re-measures when a digit or the
+   width actually changes. */
+let hudFitKey="";
+function fitHUD(){
+  const hud=$("hud"); if(!hud.clientWidth) return;
+  const key=[hud.clientWidth,$("hudLevel").textContent,$("hudScore").textContent,
+             $("timerChip").style.display,$("hudTimer").textContent].join("|");
+  if(key===hudFitKey) return; hudFitKey=key;
+  hud.classList.remove("compact","tiny","micro","wrapped");
+  const fits=()=>{
+    const cs=getComputedStyle(hud), r=hud.getBoundingClientRect();
+    const lo=r.left+parseFloat(cs.paddingLeft)-.5, hi=r.right-parseFloat(cs.paddingRight)+.5;
+    return [...hud.children].every(el=>{
+      if(el.offsetParent===null&&el!==hud) return true;        // hidden chip/spacer
+      const b=el.getBoundingClientRect();
+      return !b.width || (b.left>=lo && b.right<=hi);
+    });
+  };
+  for(const step of ["compact","tiny","micro","wrapped"]){
+    if(fits()) break;
+    hud.classList.add(step);
+  }
+}
+addEventListener("resize",fitHUD);
+function scorePop(){ const c=$("scoreChip"); c.classList.remove("chip-bump"); void c.offsetWidth; c.classList.add("chip-bump"); }
 function showPill(txt){
   const p=$("pill"); p.textContent=txt;
   p.classList.remove("show"); void p.offsetWidth; p.classList.add("show");
@@ -6512,9 +6565,27 @@ function toScreen(pos){
 function popup(pos,txt,cls=""){
   const s=toScreen(pos), d=document.createElement("div");
   d.className="pop "+cls; d.textContent=txt;
-  d.style.left=s.x+"px"; d.style.top=s.y+"px";
-  d.style.setProperty("--r",((Math.random()-.5)*10)+"deg");
+  const deg=(Math.random()-.5)*10;
+  d.style.setProperty("--r",deg+"deg");
   $("popups").appendChild(d);
+  /* Keep the whole flight on stage. popFly peaks at scale 1.25 and ends
+     130% of its own height above the anchor, so a basket in a corner used
+     to throw "+170" (or the long "Strawberry basket! +170") half off the
+     edge. Long text shrinks to fit first, then the anchor is clamped by
+     the scaled, rotated box — the popup still points at its mochi, it
+     just never leaves the stall. */
+  const W=stage.clientWidth, H=stage.clientHeight;
+  let w=d.offsetWidth, h=d.offsetHeight;
+  const maxW=(W-20)/1.25;
+  if(w>maxW){
+    d.style.fontSize=(parseFloat(getComputedStyle(d).fontSize)*maxW/w)+"px";
+    w=d.offsetWidth; h=d.offsetHeight;
+  }
+  const tilt=Math.abs(Math.sin(deg*Math.PI/180));
+  const halfX=w*1.25/2+h*tilt/2+5;                 // stroke + hard shadow
+  const rise=1.3*h+w*tilt/2+6, drop=.55*h+w*tilt/2+8;
+  d.style.left=clamp(s.x,Math.min(halfX,W/2),Math.max(W-halfX,W/2))+"px";
+  d.style.top=clamp(s.y,Math.min(rise,H/2),Math.max(H-drop,H/2))+"px";
   setTimeout(()=>d.remove(),1050);
 }
 
